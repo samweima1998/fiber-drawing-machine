@@ -42,3 +42,4 @@ apps/logs/
 !apps/logs/logpuller.py
 bcm2835-*
 
+test_server_pressure.py

@@ -82,6 +82,14 @@ sudo systemctl enable --now mediamtx
 ```
 #Open in Safari/Chrome: http://<PI_IP>:8889/cam (WebRTC, low latency).
 
+# Drawing pressure
+
+After the extension, the server records the negative of the latest pressure as
+the platform weight. Following the second tare, it adds this weight to the
+configured drawing pressure for both drawing and stretching, including live
+drawing-pressure updates. For example, a reading of -260 g and a drawing
+pressure of 1000 g produce a guarded-move threshold of 1260 g.
+
 # GITHUB CORE
 ```bash
 sudo apt install python3 python3-pip

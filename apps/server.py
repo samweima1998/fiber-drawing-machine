@@ -79,6 +79,9 @@ latest_temperature: float = 0.0
 # Global variable to store the latest pressure (temperature-adjusted)
 latest_pressure = 0.0
 
+# Platform weight measured after extension, used for the current run.
+platform_weight = 0.0
+
 # Global variable to store the latest status
 latest_status: str = "Idle"
 # Global flag to skip waiting conditions
@@ -378,7 +381,7 @@ async def get_status():
 
 @app.post("/send_data")
 async def receive_data(data: InputData):
-    global latest_status, latest_temperature, latest_pressure, skip_waiting_flag, current_input_data, phase_start, phase_param
+    global latest_status, latest_temperature, latest_pressure, platform_weight, skip_waiting_flag, current_input_data, phase_start, phase_param
     if send_data_lock.locked():
         raise HTTPException(status_code=429, detail="Previous /send_data still in progress")
 
@@ -386,6 +389,7 @@ async def receive_data(data: InputData):
         # store current input so it can be updated live
         async with current_input_lock:
             current_input_data = data
+            platform_weight = 0.0
 
         # Log Current Temperature/Pressure/Status on change, from start until the lock is released
         # Sync the Pi system clock to the frontend device (requires passwordless sudo for `date`)
@@ -459,7 +463,7 @@ async def receive_data(data: InputData):
             latest_status = "Approaching contact"
 
             # Wait until pressure condition is met
-            while latest_pressure > -150:
+            while latest_pressure > -200:
                 if skip_waiting_flag:
                     logging.info("Skipping waiting for pressure due to user request.")
                     skip_waiting_flag = False
@@ -487,6 +491,8 @@ async def receive_data(data: InputData):
             })
             latest_status = "Extending after contact"
             await result_future_extension
+            platform_weight = -latest_pressure
+            logging.info(f"Platform weight measured after extension: {platform_weight}")
 
             # Wait until temperature condition is met (live-updating target)
             latest_status = "Waiting for drawing temperature while in contact"
@@ -544,9 +550,9 @@ async def receive_data(data: InputData):
             result_future_guarded_move = asyncio.get_running_loop().create_future()
             async with current_input_lock:
                 steps = int(current_input_data.drawing_height * 6250 + extension_steps) # Compute total steps for drawing height
-                pressure_threshold = current_input_data.drawing_pressure
+                pressure_threshold = current_input_data.drawing_pressure + platform_weight
                 drawing_slowness = current_input_data.drawing_slowness
-                logging.info(f"DEBUG DRAWING: pressure_threshold read from current_input_data = {pressure_threshold} (type: {type(pressure_threshold)})")
+                logging.info(f"DEBUG DRAWING: adjusted pressure_threshold = {pressure_threshold} (type: {type(pressure_threshold)})")
             logging.info(f"DEBUG DRAWING: pressure_threshold about to queue = {pressure_threshold} (type: {type(pressure_threshold)})")
             await stepper_queue.put({
                 "command": "GUARDED_MOVE",
@@ -607,7 +613,7 @@ async def receive_data(data: InputData):
             async with current_input_lock:
                 steps_stretch = int(current_input_data.drawing_height * 625)
                 # steps_stretch = 0; # Debug: set to 0 to disable stretching movement
-                pressure_threshold = current_input_data.drawing_pressure
+                pressure_threshold = current_input_data.drawing_pressure + platform_weight
                 drawing_slowness = current_input_data.drawing_slowness
             await stepper_queue.put({
                 "command": "GUARDED_MOVE",
@@ -678,18 +684,15 @@ async def update_param(body: dict):
             setattr(current_input_data, param, new_val)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid value: {e}")
-    logging.info(f"Updated parameter {param} to {getattr(current_input_data, param)}")
+        logging.info(f"Updated parameter {param} to {new_val}")
 
-    # If the drawing pressure was updated, send a threshold update to the stepper subprocess
-    if param == "drawing_pressure":
-        try:
-            # Use the queue so stepper_processor forwards the command to the running process
-            await stepper_queue.put({"command": "SET_THRESHOLD", "value": float(getattr(current_input_data, param))})
-            logging.info(f"Enqueued SET_THRESHOLD {getattr(current_input_data, param)}")
-        except Exception as e:
-            logging.error(f"Failed to enqueue threshold update: {e}")
+        # Preserve the platform offset when changing the threshold during a move.
+        if param == "drawing_pressure":
+            threshold = float(new_val) + platform_weight
+            await stepper_queue.put({"command": "SET_THRESHOLD", "value": threshold})
+            logging.info(f"Enqueued SET_THRESHOLD {threshold}")
 
-    return {"status": "updated", "param": param, "value": getattr(current_input_data, param)}
+    return {"status": "updated", "param": param, "value": new_val}
 
 
 async def stepper_processor():
