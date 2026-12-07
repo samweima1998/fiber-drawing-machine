@@ -480,8 +480,9 @@ async def receive_data(data: InputData):
             })
             await result_future_stop
 
-            # Add a fixed 1 mm extension after first contact, without pressure checks.
-            extension_steps = 6250  # 1 mm extension
+
+            # Add a fixed 37 mm extension after first contact, without pressure checks.
+            extension_steps = 37*6250  # 37 mm extension
             result_future_extension = asyncio.get_running_loop().create_future()
             await stepper_queue.put({
                 "command": "MOVE",
