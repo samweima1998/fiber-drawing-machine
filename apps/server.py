@@ -547,10 +547,20 @@ async def receive_data(data: InputData):
                             raise TimeoutError("Timeout waiting for Arduino tare confirmation.")
                         continue
 
+            result_future_return = asyncio.get_running_loop().create_future()
+            await stepper_queue.put({
+                "command": "MOVE",
+                "direction": "BACKWARD",
+                "steps": extension_steps,
+                "result": result_future_return
+            })
+            latest_status = "Returning after extension"
+            await result_future_return
+
             #Pressure sensitive drawing
             result_future_guarded_move = asyncio.get_running_loop().create_future()
             async with current_input_lock:
-                steps = int(current_input_data.drawing_height * 6250 + extension_steps) # Compute total steps for drawing height
+                steps = int(current_input_data.drawing_height * 6250) # Convert drawing height to steps
                 pressure_threshold = current_input_data.drawing_pressure + platform_weight
                 drawing_slowness = current_input_data.drawing_slowness
                 logging.info(f"DEBUG DRAWING: adjusted pressure_threshold = {pressure_threshold} (type: {type(pressure_threshold)})")
