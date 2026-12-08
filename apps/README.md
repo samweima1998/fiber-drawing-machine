@@ -82,13 +82,22 @@ sudo systemctl enable --now mediamtx
 ```
 #Open in Safari/Chrome: http://<PI_IP>:8889/cam (WebRTC, low latency).
 
-# Drawing pressure
+# Drawing force
 
-After the extension, the server records the negative of the latest pressure as
-the platform weight. Following the second tare, it adds this weight to the
-configured drawing pressure for both drawing and stretching, including live
-drawing-pressure updates. For example, a reading of -260 g and a drawing
-pressure of 1000 g produce a guarded-move threshold of 1260 g.
+The sensor sends raw and temperature-compensated force in newtons, converting
+its gram calibration using standard gravity (1 g = 0.00980665 N). The contact
+threshold is -1.96133 N, equivalent to the previous -200 g.
+
+After the extension, the server records the negative of the latest force as
+the platform force. Following the second tare, it adds this force to the
+configured drawing force for both drawing and stretching, including live
+drawing-force updates. For example, a reading of -2.549729 N and a drawing
+force of 9.80665 N produce a guarded-move threshold of 12.356379 N.
+
+Flash the updated sensor firmware and deploy the updated server, stepper, and
+frontend together: the serial protocol, `drawing_force` input and live-update
+parameter, `current_force` status field, and new log values all use newtons.
+The plotter converts older `Current Pressure` log values from grams to newtons.
 
 # GITHUB CORE
 ```bash

@@ -48,33 +48,33 @@ void continuousStep(gpiod_line* step_line, int interval_us) {
     }
 }
 
-// --- Continuous pressure streaming and runtime threshold updates: use reader thread and atomic variables ---
+// --- Continuous force streaming and runtime threshold updates: use reader thread and atomic variables ---
 #include <atomic>
 #include <thread>
 
-std::atomic<float> latest_pressure_value(0.0f);
-// New atomic to hold the currently active pressure threshold; guardedMove will consult this
-std::atomic<float> pressure_threshold_value(0.0f);
-std::atomic<bool> pressure_reader_running(false);
-std::thread pressure_reader_thread;
+std::atomic<float> latest_force_value(0.0f);
+// New atomic to hold the currently active force threshold; guardedMove will consult this
+std::atomic<float> force_threshold_value(0.0f);
+std::atomic<bool> force_reader_running(false);
+std::thread force_reader_thread;
 
-void pressureReader() {
+void forceReader() {
     std::string line;
-    while (pressure_reader_running) {
+    while (force_reader_running) {
         if (std::getline(std::cin, line)) {
             try {
                 // Allow two kinds of lines on stdin:
-                // 1) plain pressure values (e.g. "-123.4") -> update latest_pressure_value
-                // 2) threshold commands (e.g. "THRESH -200") -> update pressure_threshold_value
+                // 1) force values in N (e.g. "-1.0") -> update latest_force_value
+                // 2) threshold commands in N (e.g. "THRESH 2.0") -> update force_threshold_value
                 if (line.rfind("THRESH ", 0) == 0) {
                     float val = std::stof(line.substr(7));
-                    pressure_threshold_value = val;
+                    force_threshold_value = val;
                     // Notify the parent process that threshold was updated (helps with debugging/logging)
                     std::cout << "THRESH_UPDATED " << val << std::endl;
                     std::cout.flush();
                 } else {
-                    latest_pressure_value = std::stof(line);
-                    // std::cout << "Received pressure: " << latest_pressure_value << std::endl;
+                    latest_force_value = std::stof(line);
+                    // std::cout << "Received force: " << latest_force_value << std::endl;
                     // std::cout.flush();
                 }
             } catch (...) {
@@ -87,13 +87,13 @@ void pressureReader() {
     }
 }
 
-void guardedMove(gpiod_line* step_line, gpiod_line* dir_line, gpiod_line* enable_line, Direction dir, int steps, int interval_us, float pressure_threshold) {
-    // Start pressure reader thread (if not already running)
-    pressure_reader_running = true;
-    pressure_reader_thread = std::thread(pressureReader);
+void guardedMove(gpiod_line* step_line, gpiod_line* dir_line, gpiod_line* enable_line, Direction dir, int steps, int interval_us, float force_threshold) {
+    // Start force reader thread (if not already running)
+    force_reader_running = true;
+    force_reader_thread = std::thread(forceReader);
 
     // Initialize the shared threshold so it can be updated later via "THRESH <val>"
-    pressure_threshold_value = pressure_threshold;
+    force_threshold_value = force_threshold;
 
     gpiod_line_set_value(enable_line, 0);
     gpiod_line_set_value(dir_line, dir == FORWARD ? 1 : 0);
@@ -101,11 +101,11 @@ void guardedMove(gpiod_line* step_line, gpiod_line* dir_line, gpiod_line* enable
 
     int steps_taken = 0;
     while (steps_taken < steps) {
-        float current_pressure = latest_pressure_value.load();
-        float current_threshold = pressure_threshold_value.load();
-        if (current_pressure < current_threshold) {
-            float relative_pressure = current_pressure / current_threshold;
-            int interval_us_modified = int(1 / pow(1 - relative_pressure, 1.233)) * interval_us; // Could modify based on pressure if desired
+        float current_force = latest_force_value.load();
+        float current_threshold = force_threshold_value.load();
+        if (current_force < current_threshold) {
+            float relative_force = current_force / current_threshold;
+            int interval_us_modified = int(1 / pow(1 - relative_force, 1.233)) * interval_us; // Could modify based on force if desired
             // Step
             gpiod_line_set_value(step_line, 1);
             std::this_thread::sleep_for(std::chrono::microseconds(20));
@@ -113,15 +113,15 @@ void guardedMove(gpiod_line* step_line, gpiod_line* dir_line, gpiod_line* enable
             std::this_thread::sleep_for(std::chrono::microseconds(interval_us_modified));
             steps_taken++;
         } else {
-            // Pressure too high, pause stepping
+            // Force too high, pause stepping
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
     gpiod_line_set_value(enable_line, 1);
 
-    // Stop pressure reader thread
-    pressure_reader_running = false;
-    if (pressure_reader_thread.joinable()) pressure_reader_thread.join();
+    // Stop force reader thread
+    force_reader_running = false;
+    if (force_reader_thread.joinable()) force_reader_thread.join();
 }
 
 int main() {
@@ -208,8 +208,8 @@ int main() {
         if (command == "GUARDED_MOVE") {
             std::string direction_str;
             int steps, interval_us;
-            float pressure_threshold;
-            input_stream >> direction_str >> steps >> interval_us >> pressure_threshold;
+            float force_threshold;
+            input_stream >> direction_str >> steps >> interval_us >> force_threshold;
 
             Direction dir;
             if (direction_str == "FORWARD") dir = FORWARD;
@@ -221,7 +221,7 @@ int main() {
                 continue;
             }
 
-            guardedMove(step_line, dir_line, enable_line, dir, steps, interval_us, pressure_threshold);
+            guardedMove(step_line, dir_line, enable_line, dir, steps, interval_us, force_threshold);
             std::cout << "SUCCESS: Guarded move complete" << std::endl;
             std::cout << "DONE" << std::endl;
             std::cout.flush();
@@ -292,8 +292,8 @@ int main() {
     // Final cleanup
     continuous_running = false;
     if (continuous_thread.joinable()) continuous_thread.join();
-    pressure_reader_running = false;
-    if (pressure_reader_thread.joinable()) pressure_reader_thread.join();
+    force_reader_running = false;
+    if (force_reader_thread.joinable()) force_reader_thread.join();
     gpiod_chip_close(chip);
     return 0;
 }

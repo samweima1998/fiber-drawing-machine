@@ -1,7 +1,7 @@
 /*
   Nano 33 IoT — HX711 + DS18B20 combo (non‑blocking + remote tare)
   ----------------------------------------------------------------
-  Streams CSV: temp_C, raw_grams, compensated_grams  (one line per loop)
+  Streams CSV: temp_C, raw_force_N, compensated_force_N  (one line per loop)
 
   Protocol from Raspberry Pi → Arduino (USB‑Serial):
     - Send "T" or "tare" followed by newline → Arduino performs scale.tare();
@@ -34,6 +34,7 @@ const byte LED_PIN = 16; // curing LED pin
 
 // Calibration (edit for your hardware)
 const float CALIBRATION_FACTOR = 18.5f; // scale factor for grams
+const float GRAMS_TO_NEWTONS = 0.00980665f; // standard gravity
 const float TEMP_ZERO_PT = 25.0f;       // reference °C for compensation
 const float TC_OFFSET_KG = 0.000f;      // kg zero drift / °C
 const float TC_SPAN_REL = 0.0000f;      // relative span drift / °C
@@ -72,7 +73,7 @@ void setup()
 
   // ---- Serial protocol ----
   Serial.setTimeout(5); // tiny timeout for readStringUntil
-  // Serial.println(F("# temp_C,raw_g,comp_g"));
+  // Serial.println(F("# temp_C,raw_force_N,comp_force_N"));
   // Serial.println(F("# send 'T' or 'tare' to zero"));
 }
 
@@ -145,14 +146,15 @@ void loop()
   float zero_corr_kg = TC_OFFSET_KG * (temperatureC - TEMP_ZERO_PT);
   float span_corr = 1.0f + TC_SPAN_REL * (temperatureC - TEMP_ZERO_PT);
   float comp_kg = (raw_kg - zero_corr_kg) / span_corr;
-  float comp_g = comp_kg * 1000.0f;
+  float raw_force_N = raw_g_average * GRAMS_TO_NEWTONS;
+  float comp_force_N = comp_kg * 1000.0f * GRAMS_TO_NEWTONS;
 
   // -------- Output line ---------------
   Serial.print(temperatureC, 2);
   Serial.print(',');
-  Serial.print(raw_g_average, 0);
+  Serial.print(raw_force_N, 5);
   Serial.print(',');
-  Serial.println(comp_g, 0);
+  Serial.println(comp_force_N, 5);
 
   if (tareAckPending)
   {

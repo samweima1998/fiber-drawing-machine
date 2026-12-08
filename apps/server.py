@@ -57,7 +57,7 @@ class InputData(BaseModel):
     drawing_temperature: float
     contact_temperature: float
     contact_time: float
-    drawing_pressure: float
+    drawing_force: float
     drawing_slowness: float
     drawing_height: float
     curing_temperature: float
@@ -76,11 +76,14 @@ current_input_lock = asyncio.Lock()
 # Global variable to store the latest temperature
 latest_temperature: float = 0.0
 
-# Global variable to store the latest pressure (temperature-adjusted)
-latest_pressure = 0.0
+# Global variable to store the latest force (temperature-adjusted)
+latest_force = 0.0
 
-# Platform weight measured after extension, used for the current run.
-platform_weight = 0.0
+# Platform force measured after extension, used for the current run.
+platform_force = 0.0
+
+# The previous contact threshold was -200 g at standard gravity.
+CONTACT_FORCE_THRESHOLD_N = -200 * 0.00980665
 
 # Global variable to store the latest status
 latest_status: str = "Idle"
@@ -298,7 +301,7 @@ async def record_stop():
 # Initialize serial connection (do this in startup event)
 ser = None
 async def sensor_task():
-    global latest_temperature, latest_pressure, shutdown_flag, ser
+    global latest_temperature, latest_force, shutdown_flag, ser
     while not shutdown_flag:
         try:
             if ser and ser.in_waiting:
@@ -309,23 +312,23 @@ async def sensor_task():
                 # Parse sensor data lines as before
                 parts = line.split(",")
                 if len(parts) == 3:
-                    temp, raw_pressure, adj_pressure = map(float, parts)
+                    temp, raw_force, adj_force = map(float, parts)
                     latest_temperature = temp
-                    latest_pressure = adj_pressure
+                    latest_force = adj_force
         except Exception as e:
-            logging.error(f"Failed to read pressure/temperature: {e}")
+            logging.error(f"Failed to read force/temperature: {e}")
         await asyncio.sleep(0.01)
 
-async def pressure_streamer(process, stop_event, interval=0.1):
-    """Continuously stream latest_pressure to the stepper process."""
-    global latest_pressure
-    logging.info("Pressure streamer started")
+async def force_streamer(process, stop_event, interval=0.1):
+    """Continuously stream latest_force to the stepper process."""
+    global latest_force
+    logging.info("Force streamer started")
     while not stop_event.is_set():
         try:
-            process.stdin.write(f"{latest_pressure}\n".encode())
+            process.stdin.write(f"{latest_force}\n".encode())
             await process.stdin.drain()
         except Exception as e:
-            logging.error(f"Pressure streamer error: {e}")
+            logging.error(f"Force streamer error: {e}")
             break
         await asyncio.sleep(interval)  # 20ms = 50Hz
 
@@ -348,15 +351,15 @@ async def sleep_with_skip(duration: float, phase_name: str = "", check_interval:
 logs_dir = current_file_path.parent / "logs"
 
 async def data_logger(stop_event: asyncio.Event, log_path: Path, poll_interval: float = 0.1):
-    """Append a line whenever temperature/pressure/status changes, until stop_event is set."""
+    """Append a line whenever temperature/force/status changes, until stop_event is set."""
     last_logged = None
     with open(log_path, "a") as f:
         while not stop_event.is_set():
-            current = (latest_temperature, latest_pressure, latest_status)
+            current = (latest_temperature, latest_force, latest_status)
             if current != last_logged:
                 timestamp = datetime.now().isoformat()
                 f.write(
-                    f"{timestamp}\tCurrent Temperature: {current[0]}\tCurrent Pressure: {current[1]}\tStatus: {current[2]}\n"
+                    f"{timestamp}\tCurrent Temperature: {current[0]}\tCurrent Force: {current[1]}\tStatus: {current[2]}\n"
                 )
                 f.flush()
                 last_logged = current
@@ -373,7 +376,7 @@ async def get_status():
     status = {
         "phase_remaining": remaining,
         "current_temperature": latest_temperature,
-        "current_pressure": latest_pressure,
+        "current_force": latest_force,
         "status": latest_status,
         "target_params": target,
     }
@@ -381,7 +384,7 @@ async def get_status():
 
 @app.post("/send_data")
 async def receive_data(data: InputData):
-    global latest_status, latest_temperature, latest_pressure, platform_weight, skip_waiting_flag, current_input_data, phase_start, phase_param
+    global latest_status, latest_temperature, latest_force, platform_force, skip_waiting_flag, current_input_data, phase_start, phase_param
     if send_data_lock.locked():
         raise HTTPException(status_code=429, detail="Previous /send_data still in progress")
 
@@ -389,9 +392,9 @@ async def receive_data(data: InputData):
         # store current input so it can be updated live
         async with current_input_lock:
             current_input_data = data
-            platform_weight = 0.0
+            platform_force = 0.0
 
-        # Log Current Temperature/Pressure/Status on change, from start until the lock is released
+        # Log Current Temperature/Force/Status on change, from start until the lock is released
         # Sync the Pi system clock to the frontend device (requires passwordless sudo for `date`)
         if data.client_epoch_ms is not None:
             try:
@@ -462,10 +465,10 @@ async def receive_data(data: InputData):
             await result_future_start
             latest_status = "Approaching contact"
 
-            # Wait until pressure condition is met
-            while latest_pressure > -200:
+            # Wait until force condition is met
+            while latest_force > CONTACT_FORCE_THRESHOLD_N:
                 if skip_waiting_flag:
-                    logging.info("Skipping waiting for pressure due to user request.")
+                    logging.info("Skipping waiting for force due to user request.")
                     skip_waiting_flag = False
                     break
                 await asyncio.sleep(0.1)
@@ -481,7 +484,7 @@ async def receive_data(data: InputData):
             await result_future_stop
 
 
-            # Add a fixed 37 mm extension after first contact, without pressure checks.
+            # Add a fixed 37 mm extension after first contact, without force checks.
             extension_steps = 37*6250  # 37 mm extension
             result_future_extension = asyncio.get_running_loop().create_future()
             await stepper_queue.put({
@@ -492,8 +495,8 @@ async def receive_data(data: InputData):
             })
             latest_status = "Extending after contact"
             await result_future_extension
-            platform_weight = -latest_pressure
-            logging.info(f"Platform weight measured after extension: {platform_weight}")
+            platform_force = -latest_force
+            logging.info(f"Platform force measured after extension: {platform_force} N")
 
             # Wait until temperature condition is met (live-updating target)
             latest_status = "Waiting for drawing temperature while in contact"
@@ -557,20 +560,20 @@ async def receive_data(data: InputData):
             latest_status = "Returning after extension"
             await result_future_return
 
-            #Pressure sensitive drawing
+            #Force sensitive drawing
             result_future_guarded_move = asyncio.get_running_loop().create_future()
             async with current_input_lock:
                 steps = int(current_input_data.drawing_height * 6250) # Convert drawing height to steps
-                pressure_threshold = current_input_data.drawing_pressure + platform_weight
+                force_threshold = current_input_data.drawing_force + platform_force
                 drawing_slowness = current_input_data.drawing_slowness
-                logging.info(f"DEBUG DRAWING: adjusted pressure_threshold = {pressure_threshold} (type: {type(pressure_threshold)})")
-            logging.info(f"DEBUG DRAWING: pressure_threshold about to queue = {pressure_threshold} (type: {type(pressure_threshold)})")
+                logging.info(f"DEBUG DRAWING: adjusted force_threshold = {force_threshold} (type: {type(force_threshold)})")
+            logging.info(f"DEBUG DRAWING: force_threshold about to queue = {force_threshold} (type: {type(force_threshold)})")
             await stepper_queue.put({
                 "command": "GUARDED_MOVE",
                 "direction": "BACKWARD",
                 "steps": steps, # Convert mm to steps
                 "interval_us": drawing_slowness,
-                "pressure_threshold": pressure_threshold,
+                "force_threshold": force_threshold,
                 "result": result_future_guarded_move
             })
             latest_status = "Drawing"
@@ -618,20 +621,20 @@ async def receive_data(data: InputData):
                     logging.info("Sent 'stop curing' command to Arduino due to skip.")
                 latest_status = "Curing stopped"
                 return {"status": "skipped", "message": "Curing skipped by user"}
-            #Pressure sensitive stretching
-            logging.info("Starting pressure-sensitive stretching.")
+            #Force sensitive stretching
+            logging.info("Starting force-sensitive stretching.")
             result_future_guarded_move = asyncio.get_running_loop().create_future()
             async with current_input_lock:
                 steps_stretch = int(current_input_data.drawing_height * 625)
                 # steps_stretch = 0; # Debug: set to 0 to disable stretching movement
-                pressure_threshold = current_input_data.drawing_pressure + platform_weight
+                force_threshold = current_input_data.drawing_force + platform_force
                 drawing_slowness = current_input_data.drawing_slowness
             await stepper_queue.put({
                 "command": "GUARDED_MOVE",
                 "direction": "BACKWARD",
                 "steps": steps_stretch, # 10% of drawing height for stretching
                 "interval_us": drawing_slowness,
-                "pressure_threshold": pressure_threshold,
+                "force_threshold": force_threshold,
                 "result": result_future_guarded_move
             })
             latest_status = "Stretching"
@@ -698,8 +701,8 @@ async def update_param(body: dict):
         logging.info(f"Updated parameter {param} to {new_val}")
 
         # Preserve the platform offset when changing the threshold during a move.
-        if param == "drawing_pressure":
-            threshold = float(new_val) + platform_weight
+        if param == "drawing_force":
+            threshold = float(new_val) + platform_force
             await stepper_queue.put({"command": "SET_THRESHOLD", "value": threshold})
             logging.info(f"Enqueued SET_THRESHOLD {threshold}")
 
@@ -751,16 +754,16 @@ async def stepper_processor():
                             command["result"].set_result(True)
                         continue
                     elif command["command"] == "GUARDED_MOVE":
-                        cmd_str = f"GUARDED_MOVE {command['direction']} {int(command['steps'])} {int(command.get('interval_us', 100))} {command['pressure_threshold']}\n"
+                        cmd_str = f"GUARDED_MOVE {command['direction']} {int(command['steps'])} {int(command.get('interval_us', 100))} {command['force_threshold']}\n"
                         logging.info(f"Sent to stepper: {cmd_str.strip()}")
-                        logging.info(f"DEBUG: pressure_threshold from command dict = {command.get('pressure_threshold')} (type: {type(command.get('pressure_threshold'))})")
+                        logging.info(f"DEBUG: force_threshold from command dict = {command.get('force_threshold')} (type: {type(command.get('force_threshold'))})")
                         process.stdin.write(cmd_str.encode())
                         await process.stdin.drain()
 
-                        # Start pressure streaming
-                        logging.info("Starting pressure streamer for GUARDED_MOVE")
+                        # Start force streaming
+                        logging.info("Starting force streamer for GUARDED_MOVE")
                         stop_event = asyncio.Event()
-                        streamer_task = asyncio.create_task(pressure_streamer(process, stop_event))
+                        streamer_task = asyncio.create_task(force_streamer(process, stop_event))
 
                         # Monitor stdout in background so other commands (e.g. SET_THRESHOLD)
                         # can be processed while the guarded move is running.
@@ -775,7 +778,7 @@ async def stepper_processor():
                                     if decoded == "DONE":
                                         break
                             finally:
-                                # Stop pressure streaming and wait for the streamer task
+                                # Stop force streaming and wait for the streamer task
                                 stop_event.set()
                                 await streamer_task
                                 if cmd.get("result"):

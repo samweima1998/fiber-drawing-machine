@@ -26,6 +26,11 @@ old*
 # Svelte frontend, except build
 frontend/*
 !frontend/build/
+!frontend/src/
+frontend/src/*
+!frontend/src/routes/
+frontend/src/routes/*
+!frontend/src/routes/+page.svelte
 
 .cproject
 .project
@@ -37,9 +42,8 @@ frontend/*
 .development
 /downloads/
 /packages/
-apps/logs/
+apps/logs/*
 !apps/logs/logplotter.py
-!apps/logs/logpuller.py
 bcm2835-*
 
 test_server_pressure.py
